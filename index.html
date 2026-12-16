@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vaultwarden → KeePass (KDBX) converter</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --ink: #1b1f24; --muted: #5c6773;
+    --line: #d9dee5; --accent: #1f6feb; --accent-ink: #ffffff;
+    --ok: #1a7f37; --warn: #9a6700; --err: #b42318; --code: #f2f4f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  header { padding: 22px 20px 6px; max-width: 1080px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  header p { margin: 0; color: var(--muted); }
+  main { max-width: 1080px; margin: 0 auto; padding: 12px 20px 48px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 880px) { .grid { grid-template-columns: 1fr; } }
+  section {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 16px; margin-bottom: 16px;
+  }
+  h2 { margin: 0 0 10px; font-size: 16px; }
+  label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 4px; }
+  label:first-of-type { margin-top: 0; }
+  input[type=text], input[type=password], textarea, select {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: #fff; color: var(--ink); font: inherit;
+  }
+  textarea { min-height: 120px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  input[type=file] { font-size: 13px; color: var(--muted); }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > div { flex: 1 1 220px; }
+  .pw { display: flex; gap: 6px; }
+  .pw input { flex: 1; }
+  .pw button { flex: 0 0 auto; padding: 8px 10px; font-size: 13px; }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; font-weight: 400; }
+  .check input { margin-top: 3px; }
+  .check span { font-size: 14px; }
+  .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 0; }
+  button {
+    font: inherit; padding: 9px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button:disabled { opacity: .55; cursor: default; }
+  #log {
+    background: var(--code); border: 1px solid var(--line); border-radius: 6px;
+    padding: 10px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    white-space: pre-wrap; word-break: break-word; max-height: 340px; overflow: auto;
+  }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); }
+  .badge.on { border-color: var(--ok); color: var(--ok); }
+  .badge.off { border-color: var(--err); color: var(--err); }
+  footer { max-width: 1080px; margin: 0 auto; padding: 0 20px 40px; color: var(--muted); font-size: 12.5px; }
+  details { margin-top: 10px; } summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+  code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vaultwarden → KeePass (KDBX) converter</h1>
+  <p>Turn a Vaultwarden / Bitwarden vault export into a KeePass 2 database. Runs entirely in your browser.</p>
+</header>
+
+<main>
+  <section>
+    <h2>1. Vault export <span id="libbadge" class="badge off">KeePass library: loading…</span></h2>
+    <div class="row">
+      <div>
+        <label for="infile">Export file (.json)</label>
+        <input type="file" id="infile" accept=".json,application/json">
+      </div>
+      <div>
+        <label for="libfile">Offline library (optional kdbxweb.js)</label>
+        <input type="file" id="libfile" accept=".js,text/javascript">
+        <p class="hint">No internet? Download <code>kdbxweb.js</code> once and pick it here.</p>
+      </div>
+    </div>
+    <label for="json">…or paste the export JSON</label>
+    <textarea id="json" placeholder='{ "encrypted": true, "encKeyString": "2.…", "items": [ … ] }'></textarea>
+    <div class="row">
+      <div>
+        <label for="vwpw">Vaultwarden master password</label>
+        <div class="pw">
+          <input type="password" id="vwpw" autocomplete="off" placeholder="Leave empty for a decrypted export">
+          <button type="button" data-toggle="vwpw" aria-label="Show or hide the Vaultwarden master password">Show</button>
+        </div>
+      </div>
+      <div>
+        <label for="vwemail">Account e-mail (needed for encrypted exports)</label>
+        <input type="text" id="vwemail" autocomplete="off" placeholder="you@example.com">
+      </div>
+    </div>
+    <p class="hint">Supported exports: <b>JSON (encrypted)</b> and <b>JSON (decrypted)</b>. PBKDF2-SHA256 vault KDF; Argon2id exports need the decrypted format.</p>
+  </section>
+
+  <div class="grid">
+    <section>
+      <h2>2. KeePass database</h2>
+      <label for="dbname">Database name</label>
+      <input type="text" id="dbname" value="Vaultwarden backup">
+      <label for="kppw">New KeePass master password</label>
+      <div class="pw">
+        <input type="password" id="kppw" autocomplete="new-password">
+        <button type="button" data-toggle="kppw" aria-label="Show or hide the new KeePass master password">Show</button>
+      </div>
+      <label for="kppw2">Repeat master password</label>
+      <div class="pw">
+        <input type="password" id="kppw2" autocomplete="new-password">
+        <button type="button" data-toggle="kppw2" aria-label="Show or hide the repeated master password">Show</button>
+      </div>
+      <label for="keyfile">Key file (optional)</label>
+      <input type="file" id="keyfile">
+      <p class="hint">Writes KDBX 4 with AES-KDF (KeePass, KeePassXC, KeeWeb and Strong all open it). A key file adds a second factor.</p>
+    </section>
+
+    <section>
+      <h2>3. Options</h2>
+      <label class="check"><input type="checkbox" id="optFolders" checked><span>Recreate Vaultwarden folders as KeePass groups (<code>/</code> nests)</span></label>
+      <label class="check"><input type="checkbox" id="optOtp" checked><span>Put TOTP secrets in the <code>otp</code> field (KeePassXC can generate codes)</span></label>
+      <label class="check"><input type="checkbox" id="optProtect" checked><span>Protect password, TOTP and hidden values in memory</span></label>
+      <label class="check"><input type="checkbox" id="optCustom" checked><span>Copy custom fields as extra KeePass fields</span></label>
+      <label class="check"><input type="checkbox" id="optUrls" checked><span>All login URIs → <code>URL</code> plus <code>URL&nbsp;2</code>, <code>URL&nbsp;3</code>…</span></label>
+      <label class="check"><input type="checkbox" id="optVerify" checked><span>Verify by re-opening the generated file</span></label>
+      <label for="outname">Output file name</label>
+      <input type="text" id="outname" value="vaultwarden.kdbx">
+      <div class="actions">
+        <button class="primary" id="go">Convert &amp; download .kdbx</button>
+        <button id="selftest">Run self-test</button>
+      </div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Log</h2>
+    <div id="log">Ready.</div>
+  </section>
+</main>
+
+<footer>
+  <p><b>Privacy:</b> conversion and encryption happen locally (WebCrypto). The only network request is the optional download of the open-source <code>kdbxweb</code> library, unless you supply it as a file.</p>
+  <details>
+    <summary>How to export from Vaultwarden</summary>
+    <p>Web vault → Settings → <i>Export Vault</i>: choose <b>JSON (encrypted)</b> (this tool decrypts it with your master password), or <b>JSON (decrypted)</b> if your account uses the Argon2id KDF. Attachments are not part of the JSON export, so file attachments are listed in the entry notes but their content is not converted. Card, identity and secure-note items become entries in a <code>Non-login items</code> group when they have no folder.</p>
+  </details>
+</footer>
+
+<script>
+"use strict";
+/* ---------- tiny helpers ---------- */
+const $ = (id) => document.getElementById(id);
+const logEl = $('log');
+function log(msg, cls) {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function resetLog(txt) { logEl.textContent = ''; log(txt); }
+
+const b64ToBytes = (s) => {
+  const bin = atob(s.replace(/\s+/g, ''));
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+};
+const bytesToB64 = (u) => {
+  let s = '';
+  for (let i = 0; i < u.length; i += 0x4000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x4000));
+  return btoa(s);
+};
+const utf8 = (s) => new TextEncoder().encode(s);
+const utf8dec = (b) => new TextDecoder('utf-8').decode(b);
+const concat = (parts) => {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+};
+function constantTimeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+/* ---------- WebCrypto primitives ---------- */
+async function pbkdf2Sha256(password, salt, iterations, bits) {
+  const keyMaterial = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveBits']);
+  const bitsBuf = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: utf8(salt), iterations, hash: 'SHA-256' }, keyMaterial, bits);
+  return new Uint8Array(bitsBuf);
+}
+async function hmacSha256(key, data) {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, data));
+}
+async function aesCbcDecrypt(key, iv, data) {
+  const k = await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['decrypt']);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, k, data));
+}
+async function aesCbcEncrypt(key, iv, data) {
+  const k = await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['encrypt']);
+  return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, k, data));
+}
+
+/* ---------- Bitwarden / Vaultwarden cipher strings ----------
+   encString: "<type>.<b64 iv>|<b64 ciphertext>"                type 0 (legacy, AES-256-CBC, no MAC)
+              "<type>.<b64 iv>|<b64 ciphertext>|<b64 hmac>"     type 2 (AES-256-CBC + HMAC-SHA256) */
+const ENCSTRING_RE = /^(0|2)\.([A-Za-z0-9+/]+={0,2})\|([A-Za-z0-9+/]+={0,2})(?:\|([A-Za-z0-9+/]+={0,2}))?$/;
+function parseEncString(value) {
+  if (typeof value !== 'string') return null;
+  const m = ENCSTRING_RE.exec(value.trim());
+  if (!m) return null;
+  return { type: Number(m[1]), iv: b64ToBytes(m[2]), ct: b64ToBytes(m[3]), mac: m[4] ? b64ToBytes(m[4]) : null, raw: value.trim() };
+}
+async function decryptEncString(cs, encKey, macKey) {
+  if (cs.type === 2) {
+    if (!macKey) throw new Error('Item is MAC-protected but no MAC key is available.');
+    const digest = await hmacSha256(macKey, concat([cs.iv, cs.ct]));
+    if (!cs.mac || !constantTimeEqual(digest, cs.mac)) throw new Error('HMAC check failed — wrong master password or corrupted export.');
+  }
+  return await aesCbcDecrypt(encKey, cs.iv, cs.ct);
+}
+async function encryptEncString(plainBytes, encKey, macKey) {
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const ct = await aesCbcEncrypt(encKey, iv, plainBytes);
+  if (!macKey) return '0.' + bytesToB64(iv) + '|' + bytesToB64(ct);
+  const mac = await hmacSha256(macKey, concat([iv, ct]));
+  return '2.' + bytesToB64(iv) + '|' + bytesToB64(ct) + '|' + bytesToB64(mac);
+}
+
+/* ---------- vault unlock ----------
+   The vault (user) key is stored protected by the master key. Depending on the client version that
+   wrapping is a type 0 string (master key only) or a type 2 string (MAC derived from the same
+   32-byte master key). Both variants are tried. */
+async function unwrapVaultKey(masterKey, candidateValue) {
+  let cs = parseEncString(candidateValue);
+  if (!cs) {
+    let text;
+    try { text = utf8dec(b64ToBytes(String(candidateValue).trim())); } catch (e) { return null; }
+    cs = parseEncString(text);
+    if (!cs) return null;
+  }
+  const attempts = [{ mac: null }, { mac: masterKey }];
+  for (const attempt of attempts) {
+    let plain;
+    try { plain = await decryptEncString(cs, masterKey, attempt.mac); }
+    catch (e) { continue; }
+    let text = utf8dec(plain);
+    const inner = parseEncString(text);           // double-wrapped key, seen in a few clients
+    if (inner) {
+      try { plain = await decryptEncString(inner, masterKey, attempt.mac); text = utf8dec(plain); }
+      catch (e) { continue; }
+    }
+    let keyBytes = null;
+    const trimmed = text.trim();
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
+      const decoded = b64ToBytes(trimmed);
+      if (decoded.length === 64 || decoded.length === 32) keyBytes = decoded;
+    }
+    if (!keyBytes && (plain.length === 64 || plain.length === 32)) keyBytes = plain;
+    if (!keyBytes) continue;
+    return {
+      encKey: new Uint8Array(keyBytes.subarray(0, 32)),
+      macKey: keyBytes.length === 64 ? new Uint8Array(keyBytes.subarray(32, 64)) : null
+    };
+  }
+  return null;
+}
+
+async function unlockVault(json, password) {
+  const email = $('vwemail').value.trim();
+  if (!email) throw new Error('Encrypted export: the account e-mail is required to derive the key.');
+  if (!password) throw new Error('Encrypted export: enter the Vaultwarden master password.');
+  const kdfType = json.kdfType != null ? Number(json.kdfType) : 0;
+  const iterations = Number(json.kdfIterations || 100000);
+  if (kdfType !== 0) {
+    throw new Error('This account uses the Argon2id KDF (kdfType=' + kdfType + '). Export the vault as "JSON (decrypted)" instead, or switch the server KDF to PBKDF2.');
+  }
+  log('Deriving master key with PBKDF2-SHA256, ' + iterations + ' iterations…');
+  const masterKey = await pbkdf2Sha256(password, email, iterations, 256);
+  for (const field of ['encKeyString', 'encKeyB64', 'key']) {
+    if (!json[field]) continue;
+    const keys = await unwrapVaultKey(masterKey, json[field]);
+    if (keys) {
+      log('Vault key unwrapped from "' + field + '"' + (keys.macKey ? ' (HMAC-protected items supported).' : ' (legacy, no MAC).'), 'ok');
+      return keys;
+    }
+  }
+  throw new Error('Could not unwrap the vault key. Check the master password and the account e-mail.');
+}
+
+/* ---------- recursive decryption of the item tree ---------- */
+async function decryptTree(node, keys, stats) {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) node[i] = await decryptTree(node[i], keys, stats);
+    return node;
+  }
+  if (node && typeof node === 'object') {
+    for (const k of Object.keys(node)) node[k] = await decryptTree(node[k], keys, stats);
+    return node;
+  }
+  if (typeof node === 'string') {
+    const cs = parseEncString(node);
+    if (!cs) return node;
+    try {
+      const plain = await decryptEncString(cs, keys.encKey, keys.macKey);
+      stats.decrypted++;
+      return utf8dec(plain);
+    } catch (e) {
+      stats.failed++;
+      log('Could not decrypt a field: ' + e.message, 'warn');
+      return node;
+    }
+  }
+  return node;
+}
+
+/* ---------- KeePass building ---------- */
+function kpGroup(name, parent) {
+  const g = window.kdbxweb.KdbxGroup.create(name, parent);
+  parent.groups.push(g);
+  return g;
+}
+function setEntryField(entry, name, value, protect) {
+  if (value === undefined || value === null || value === '') return;
+  const k = window.kdbxweb;
+  const v = (protect && $('optProtect').checked) ? k.ProtectedValue.fromString(String(value)) : String(value);
+  entry.setField(name, v);
+}
+function ensurePath(rootGroup, cache, path) {
+  if (!path || !path.length) return rootGroup;
+  let current = rootGroup, key = '';
+  for (const part of path) {
+    key += '/' + part;
+    if (!cache.has(key)) cache.set(key, kpGroup(part, current));
+    current = cache.get(key);
+  }
+  return current;
+}
+function folderPath(folderName, useFolders) {
+  if (!useFolders || !folderName) return [];
+  return folderName.split('/').map(s => s.trim()).filter(Boolean);
+}
+
+function itemToEntryFields(item) {
+  const out = { base: { Title: item.name || '(untitled item)' }, extra: {}, attachments: [] };
+  const notes = [];
+  if (item.notes) notes.push(item.notes);
+  if (Number(item.reprompt) > 0) notes.push('(Vaultwarden master-password reprompt was requested for this item.)');
+
+  if (item.login) {
+    const login = item.login;
+    if (login.username) out.base.UserName = login.username;
+    if (login.password) out.base.Password = login.password;
+    const allUris = (login.uris || []).map(u => u && u.uri).filter(Boolean);
+    const uris = $('optUrls').checked ? allUris : allUris.slice(0, 1);
+    if (uris.length) out.base.URL = uris[0];
+    uris.slice(1).forEach((u, i) => { out.extra['URL ' + (i + 2)] = u; });
+    if (login.totp) out.extra.__otp = login.totp;
+    if (login.passwordRevisionDate) out.extra.PasswordRevisionDate = login.passwordRevisionDate;
+    if (item.sshKey) {
+      if (item.sshKey.publicKey) out.extra.SSHPublicKey = item.sshKey.publicKey;
+      if (item.sshKey.privateKey) out.extra.__protectSSHPrivateKey = item.sshKey.privateKey;
+      if (item.sshKey.expirationDate) out.extra.SSHExpirationDate = item.sshKey.expirationDate;
+    }
+  }
+  if (item.identity) {
+    const map = {
+      title: 'NamePrefix', firstName: 'FirstName', middleName: 'MiddleName', lastName: 'LastName',
+      address1: 'Address1', address2: 'Address2', address3: 'Address3',
+      locality: 'City', region: 'State', postalCode: 'PostalCode', country: 'Country',
+      company: 'Company', email: 'Email', phone: 'Phone',
+      identityNumber: 'IDNumber', passportNumber: 'PassportNumber', licenseNumber: 'DriverLicenseNumber'
+    };
+    for (const [key, label] of Object.entries(map)) if (item.identity[key]) out.extra[label] = item.identity[key];
+    const full = [item.identity.title, item.identity.firstName, item.identity.middleName, item.identity.lastName]
+      .filter(Boolean).join(' ');
+    if (full) out.base.Title = full;
+    const addr = [item.identity.address1, item.identity.address2, item.identity.address3,
+      item.identity.locality, item.identity.region, item.identity.postalCode, item.identity.country]
+      .filter(Boolean).join(', ');
+    if (addr) out.extra.Address = addr;
+  }
+  if (item.card) {
+    if (item.card.cardholderName) out.base.UserName = item.card.cardholderName;
+    if (item.card.brand) out.extra.Brand = item.card.brand;
+    if (item.card.number) out.extra.__protectCardNumber = item.card.number;
+    if (item.card.expMonth) out.extra.ExpMonth = item.card.expMonth;
+    if (item.card.expYear) out.extra.ExpYear = item.card.expYear;
+    if (item.card.expMonth && item.card.expYear) out.extra.Expire = item.card.expMonth + '/' + item.card.expYear;
+    if (item.card.code) out.extra.__protectSecurityCode = item.card.code;
+  }
+  if (Array.isArray(item.fields) && $('optCustom').checked) {
+    for (const f of item.fields) {
+      if (!f || !f.name) continue;
+      const value = f.value === undefined ? '' : String(f.value);
+      const type = Number(f.type);
+      if (type === 1) out.extra['__protect:' + f.name] = value;      // hidden value
+      else if (type === 2) out.extra[f.name + ' (linked)'] = value;  // linked value, stored as a plain copy
+      else out.extra[f.name] = value;
+    }
+  }
+  if (Array.isArray(item.attachments)) {
+    for (const a of item.attachments) {
+      out.attachments.push((a.fileName || 'attachment') + (a.size ? ' (' + a.size + ' bytes)' : ''));
+    }
+  }
+  if (out.attachments.length) notes.push('Attachments are not included in the JSON export: ' + out.attachments.join(', '));
+  if (item.id) out.extra.VaultwardenId = item.id;
+  if (item.creationDate) out.extra.CreationDate = item.creationDate;
+  if (item.revisionDate) out.extra.RevisionDate = item.revisionDate;
+  if (notes.length) out.base.Notes = notes.join('\n');
+  return out;
+}
+
+function kdfRounds(db) {
+  try {
+    const r = db.header.kdfParameters.get('R');
+    if (r === null || r === undefined) return '?';
+    if (typeof r.toNumber === 'function') {
+      const n = r.toNumber();
+      if (typeof n === 'number' && isFinite(n)) return String(n);
+    }
+    if (typeof r.valueOf === 'function') {
+      const v = r.valueOf();
+      if (typeof v === 'number' && isFinite(v)) return String(v);
+    }
+    const s = String(r);
+    return /^\d+$/.test(s) ? s : 'the library default';
+  } catch (e) { return '?'; }
+}
+
+function useAesKdf(db) {
+  const k = window.kdbxweb;
+  db.setKdf(k.Consts.KdfId.Aes);   // kdbxweb has no built-in Argon2; AES-KDF opens everywhere
+  log('KDF: AES-KDF, ' + kdfRounds(db) + ' rounds.');
+}
+
+async function buildKdbx(data) {
+  const k = window.kdbxweb;
+  const name = $('dbname').value.trim() || 'Vaultwarden backup';
+  const pw = $('kppw').value;
+  if (!pw) throw new Error('Enter the new KeePass master password.');
+  if (pw !== $('kppw2').value) throw new Error('The two KeePass master passwords do not match.');
+
+  let keyFile = null;
+  const kf = $('keyfile').files[0];
+  if (kf) keyFile = await kf.arrayBuffer();
+
+  const creds = new k.KdbxCredentials(k.ProtectedValue.fromString(pw), keyFile);
+  await creds.ready;
+
+  const db = k.Kdbx.create(creds, name);
+  db.meta.generator = 'vaultwarden2keepass';
+  db.meta.name = name;
+  db.header.compression = k.Consts.CompressionAlgorithm.GZip;
+  useAesKdf(db);
+
+  const root = db.getDefaultGroup();
+  const useFolders = $('optFolders').checked;
+  const groupCache = new Map();
+  const stats = { items: 0, entries: 0, groups: 0 };
+
+  const folders = {};
+  for (const f of (data.folders || [])) if (f && f.id) folders[f.id] = f.name || f.id;
+  const items = Array.isArray(data) ? data : (data.items || []);
+  if (!items.length) throw new Error('The export contains no items.');
+  log('Export contains ' + items.length + ' item(s).');
+
+  for (const item of items) {
+    stats.items++;
+    let path = folderPath(folders[item.folderId], useFolders);
+    if (!path.length && Number(item.type) !== 1) path = ['Non-login items'];
+    const group = ensurePath(root, groupCache, path);
+    const mapped = itemToEntryFields(item);
+    const entry = k.KdbxEntry.create(db.meta, group);
+    setEntryField(entry, 'Title', mapped.base.Title, false);
+    setEntryField(entry, 'UserName', mapped.base.UserName, false);
+    setEntryField(entry, 'Password', mapped.base.Password, true);
+    setEntryField(entry, 'URL', mapped.base.URL, false);
+    setEntryField(entry, 'Notes', mapped.base.Notes, false);
+    for (const [key, value] of Object.entries(mapped.extra)) {
+      if (key === '__otp') {
+        entry.setField($('optOtp').checked ? 'otp' : 'TOTP', k.ProtectedValue.fromString(value));
+      } else if (key.startsWith('__protect')) {
+        setEntryField(entry, key.replace(/^__protect:?/, ''), value, true);
+      } else {
+        setEntryField(entry, key, value, false);
+      }
+    }
+    const type = Number(item.type);
+    if (type === 2) entry.icon = k.Consts.Icons.Identification;
+    else if (type === 3) entry.icon = k.Consts.Icons.Note;
+    else if (type === 4) entry.icon = k.Consts.Icons.Purchase;
+    group.entries.push(entry);
+    stats.entries++;
+  }
+  stats.groups = groupCache.size;
+
+  const buf = await db.save();
+  return { buf, stats };
+}
+
+async function verifyKdbx(buf) {
+  const k = window.kdbxweb;
+  const creds = new k.KdbxCredentials(k.ProtectedValue.fromString($('kppw').value));
+  await creds.ready;
+  const db2 = await k.Kdbx.load(buf, creds);
+  const root = db2.getDefaultGroup();
+  const all = [];
+  const walk = (g) => { for (const e of g.entries) all.push(e); for (const s of g.groups) walk(s); };
+  walk(root);
+  const groups = [];
+  const gwalk = (g, depth) => {
+    if (g.name !== 'Recycle Bin') groups.push('  '.repeat(depth) + g.name + ' [' + g.entries.length + ']');
+    for (const s of g.groups) gwalk(s, depth + 1);
+  };
+  gwalk(root, 0);
+  return { count: all.length, groups, entries: all, rounds: kdfRounds(db2) };
+}
+
+/* ---------- main flow ---------- */
+async function readExport() {
+  const file = $('infile').files[0];
+  let text = file ? await file.text() : $('json').value;
+  text = text.trim();
+  if (!text) throw new Error('Provide the export file or paste the JSON.');
+  let data;
+  try { data = JSON.parse(text); }
+  catch (e) { throw new Error('The export is not valid JSON: ' + e.message); }
+  if (Array.isArray(data)) data = { encrypted: false, items: data };
+  return data;
+}
+
+async function convert() {
+  resetLog('Starting…');
+  $('go').disabled = true;
+  try {
+    requireLib();
+    const data = await readExport();
+    log('Export type: ' + (data.encrypted ? 'encrypted JSON' : 'decrypted JSON') + '.');
+    if (data.encrypted) {
+      const keys = await unlockVault(data, $('vwpw').value);
+      log('Decrypting item fields…');
+      const stats = { decrypted: 0, failed: 0 };
+      data.items = await decryptTree(data.items || [], keys, stats);
+      if (data.folders) data.folders = await decryptTree(data.folders, keys, stats);
+      log('Decrypted ' + stats.decrypted + ' field(s)' + (stats.failed ? ', ' + stats.failed + ' failed' : '') + '.', stats.failed ? 'warn' : 'ok');
+      if (!stats.decrypted) throw new Error('No field could be decrypted — the master password or e-mail is probably wrong.');
+    }
+    const { buf, stats } = await buildKdbx(data);
+    log('Wrote KDBX: ' + buf.byteLength + ' bytes, ' + stats.entries + ' entries, ' + stats.groups + ' folder group(s).', 'ok');
+    if ($('optVerify').checked) {
+      const v = await verifyKdbx(buf);
+      log('Verification: file re-opened, ' + v.count + ' entry(ies), AES-KDF R=' + v.rounds + '.', v.count === stats.entries ? 'ok' : 'warn');
+      for (const g of v.groups) log('  group ' + g);
+      const get = (entry, n) => { const x = entry.fields.get(n); return x && x.getText ? x.getText() : x; };
+      for (const entry of v.entries.slice(0, 3)) {
+        log('  entry "' + get(entry, 'Title') + '" user="' + (get(entry, 'UserName') || '') +
+          '" pw=' + (get(entry, 'Password') ? 'set' : 'empty') + ' otp=' + (get(entry, 'otp') ? 'set' : '-') +
+          ' url=' + (get(entry, 'URL') || '-'));
+      }
+    }
+    const fname = ($('outname').value.trim() || 'vaultwarden').replace(/\.kdbx$/i, '') + '.kdbx';
+    const blob = new Blob([buf], { type: 'application/octet-stream' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    log('Saved as ' + fname + '. Open it in KeePass / KeePassXC with the master password you set.', 'ok');
+  } catch (e) {
+    log('ERROR: ' + (e && e.message ? e.message : e), 'err');
+  } finally {
+    $('go').disabled = false;
+  }
+}
+
+/* ---------- library loading ---------- */
+const LIB_URLS = [
+  'https://unpkg.com/kdbxweb/dist/kdbxweb.js',
+  'https://cdn.jsdelivr.net/npm/kdbxweb/dist/kdbxweb.js'
+];
+function requireLib() {
+  if (!window.kdbxweb) throw new Error('The kdbxweb library is not loaded. Load the page once with internet, or pick a downloaded kdbxweb.js above.');
+}
+function setLibBadge(ok, text) {
+  const b = $('libbadge');
+  b.textContent = text;
+  b.className = 'badge ' + (ok ? 'on' : 'off');
+}
+async function loadLib() {
+  for (const url of LIB_URLS) {
+    try {
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = url; s.onload = res; s.onerror = () => rej(new Error('blocked'));
+        document.head.appendChild(s);
+      });
+      if (window.kdbxweb) { setLibBadge(true, 'KeePass library: ready (kdbxweb)'); return true; }
+    } catch (e) { /* try the next mirror */ }
+  }
+  setLibBadge(false, 'KeePass library: missing — pick kdbxweb.js');
+  return false;
+}
+$('libfile').addEventListener('change', async () => {
+  const f = $('libfile').files[0];
+  if (!f) return;
+  const code = await f.text();
+  try {
+    new Function(code).call(window);   // UMD build registers window.kdbxweb without a CommonJS module
+    if (!window.kdbxweb && window.module && window.module.exports) window.kdbxweb = window.module.exports;
+    setLibBadge(!!window.kdbxweb, window.kdbxweb ? 'KeePass library: ready (local file)' : 'KeePass library: local file did not register');
+  } catch (e) {
+    setLibBadge(false, 'KeePass library: local file failed');
+    log('Local library error: ' + e.message, 'err');
+  }
+});
+
+/* ---------- self-test ---------- */
+async function selfTest() {
+  resetLog('Self-test: master key, vault-key wrapping (type 0 and type 2), field round-trip, MAC tamper check, KDBX round-trip…');
+  try {
+    const email = 'selftest@example.com';
+    const password = 'correct horse battery staple';
+    const masterKey = await pbkdf2Sha256(password, email, 1000, 256);
+    const userKey = crypto.getRandomValues(new Uint8Array(64));
+    const encKey = userKey.subarray(0, 32), macKey = userKey.subarray(32, 64);
+
+    for (const wrapped of [
+      await encryptEncString(utf8(bytesToB64(userKey)), masterKey, null),         // legacy, no MAC
+      await encryptEncString(utf8(bytesToB64(userKey)), masterKey, masterKey)      // MAC derived from master key
+    ]) {
+      const keys = await unwrapVaultKey(masterKey, wrapped);
+      if (!keys || bytesToB64(keys.encKey) !== bytesToB64(encKey)) throw new Error('vault-key unwrap failed for this string type');
+    }
+    log('Master key + vault-key unwrapping OK (encType 0 and 2).', 'ok');
+
+    const secret = 'p@ss/word+ünïcode ✓';
+    const field = await encryptEncString(utf8(secret), encKey, macKey);
+    const fcs = parseEncString(field);
+    const plain = utf8dec(await decryptEncString(fcs, encKey, macKey));
+    if (plain !== secret) throw new Error('field round-trip failed');
+    log('AES-256-CBC + HMAC field round-trip OK.', 'ok');
+
+    const tampered = fcs.raw.replace(/\|([^|]*)$/, '|' + bytesToB64(crypto.getRandomValues(new Uint8Array(32))));
+    let detected = false;
+    try { await decryptEncString(parseEncString(tampered), encKey, macKey); }
+    catch (e) { detected = /HMAC/.test(e.message); }
+    if (!detected) throw new Error('MAC tampering was not detected');
+    log('Tampered ciphertext is rejected by the MAC check.', 'ok');
+
+    if (window.kdbxweb) {
+      const creds = new window.kdbxweb.KdbxCredentials(window.kdbxweb.ProtectedValue.fromString('selftest-pass'));
+      await creds.ready;
+      const db = window.kdbxweb.Kdbx.create(creds, 'self-test');
+      const g = window.kdbxweb.KdbxGroup.create('Test group', db.getDefaultGroup());
+      db.getDefaultGroup().groups.push(g);
+      const e = window.kdbxweb.KdbxEntry.create(db.meta, g);
+      e.setField('Title', 'entry one');
+      e.setField('Password', window.kdbxweb.ProtectedValue.fromString('hunter2'));
+      g.entries.push(e);
+      useAesKdf(db);
+      const buf = await db.save();
+      const c2 = new window.kdbxweb.KdbxCredentials(window.kdbxweb.ProtectedValue.fromString('selftest-pass'));
+      await c2.ready;
+      const db2 = await window.kdbxweb.Kdbx.load(buf, c2);
+      const got = db2.getDefaultGroup().groups.find(x => x.name === 'Test group').entries[0];
+      const title = got.fields.get('Title');
+      const pass = got.fields.get('Password');
+      if (title !== 'entry one' || !pass || pass.getText() !== 'hunter2') throw new Error('KDBX round-trip mismatch');
+      log('KDBX 4 write/read round-trip OK (' + buf.byteLength + ' bytes, AES-KDF R=' + kdfRounds(db2) + ').', 'ok');
+    } else {
+      log('KDBX test skipped: library not loaded.', 'warn');
+    }
+    log('All self-tests passed.', 'ok');
+  } catch (e) {
+    log('SELF-TEST FAILED: ' + (e && e.message ? e.message : e), 'err');
+  }
+}
+
+/* ---------- wiring ---------- */
+document.querySelectorAll('button[data-toggle]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const input = $(btn.dataset.toggle);
+    const shown = input.type === 'text';
+    input.type = shown ? 'password' : 'text';
+    btn.textContent = shown ? 'Show' : 'Hide';
+  });
+});
+$('go').addEventListener('click', convert);
+$('selftest').addEventListener('click', selfTest);
+loadLib();
+</script>
+</body>
+</html>
